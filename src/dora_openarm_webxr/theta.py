@@ -6,10 +6,10 @@
 """Low-latency THETA live-preview downlink for the WebXR front-end."""
 
 import asyncio
-from collections.abc import Callable
 import math
 import os
 import threading
+from collections.abc import Callable
 
 import requests
 from requests.auth import HTTPDigestAuth

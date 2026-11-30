@@ -53,8 +53,8 @@ from aiortc import (
     RTCIceServer,
     RTCPeerConnection,
     RTCSessionDescription,
+    rtcrtpsender,
 )
-from aiortc import rtcrtpsender
 from aiortc.codecs import vpx
 from aiortc.mediastreams import VideoStreamTrack
 
