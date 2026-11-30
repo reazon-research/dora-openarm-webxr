@@ -26,6 +26,7 @@ packetizer, so everything after encoding is unchanged.
 """
 
 import sys
+import time
 
 import av
 from aiortc.codecs.base import Encoder
@@ -163,6 +164,7 @@ class NvencH264Encoder(Encoder):
         """Encode one frame into RTP payloads and its RTP timestamp."""
         assert isinstance(frame, av.VideoFrame)
         gst, gst_video = self._gst, self._gst_video
+        started = time.monotonic()
         if self._size != (frame.width, frame.height):
             self._stop()
             self._start(frame.width, frame.height)
@@ -201,6 +203,16 @@ class NvencH264Encoder(Encoder):
             data = bytes(info.data)
         finally:
             out.unmap(info)
+        # A full frame is several times a normal one and goes out in one
+        # burst; logged so a stall in the headset can be matched to one.
+        elapsed_ms = (time.monotonic() - started) * 1000
+        if force_keyframe or elapsed_ms > 100:
+            print(
+                f"NVENC {frame.width}x{frame.height}: "
+                + ("full frame requested by the receiver, " if force_keyframe else "")
+                + f"{len(data) // 1000} kB in {elapsed_ms:.0f} ms",
+                flush=True,
+            )
         return H264Encoder._packetize(self._with_parameter_sets(data)), timestamp
 
     def _with_parameter_sets(self, data: bytes) -> list[bytes]:
