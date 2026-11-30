@@ -416,6 +416,34 @@ Mixed distances make the eyes reverge moving between neighbours, which reads as
 the HUD coming apart into layers rather than being one surface. The panorama
 itself is the exception, and correctly so: it is a sphere at infinity.
 
+### HUD distance
+
+A `stereo` view has depth of its own: each eye sees its own camera, so the
+scene appears at roughly the distances it really has. The eyes can converge on
+one depth at a time, so while the operator looks at something in the scene
+that is much nearer or farther than the HUD, the timer and robot panel are
+seen double. Moving the HUD to the depth the operator mostly looks at keeps it
+single there:
+
+```yaml
+hud:
+  distance: 1.2                    # meters, default PANEL_DISTANCE (1.2)
+  adjust_with_left_joystick: false # true: tune the distance live
+```
+
+The panels are scaled with the distance, so they keep their size and place in
+the view and only their depth changes. A configured or adjusted distance also
+moves the reticle, which otherwise stays at the camera panel's depth; wrist
+panels keep their own `wrist_panels.distance`.
+
+With `adjust_with_left_joystick: true`, pushing the left thumbstick forward
+moves the HUD away and pulling it back brings it nearer, doubling or halving
+the distance per second at full deflection, between 0.3 m and 10 m. When the
+stick returns to rest the node prints `HUD distance: <m> m`, the value to put
+in `hud.distance`. The left stick is still sent to the node and published on
+`joystick_x_left`/`joystick_y_left` as usual, so leave this off whenever that
+stick drives the robot.
+
 ## Desktop monitor
 
 Open `https://${HOST_NAME}:8443/monitor` on a PC to watch the camera view

@@ -418,6 +418,24 @@ def test_only_active_session_can_publish_or_end():
     assert len(frames) == 2
 
 
+def test_hud_distance_is_printed(capsys):
+    server = webrtc.WebRTCServer(
+        on_frame=lambda _: None,
+        on_session_start=lambda: None,
+        on_session_end=lambda: None,
+    )
+    server._handle_control_message(
+        json.dumps({"type": "hud-distance", "value": 0.8512}), object()
+    )
+    assert "HUD distance: 0.85 m" in capsys.readouterr().out
+    # Anything but a number is ignored rather than printed or raised.
+    for value in ("far", None, True):
+        server._handle_control_message(
+            json.dumps({"type": "hud-distance", "value": value}), object()
+        )
+    assert capsys.readouterr().out == ""
+
+
 async def _run_oneshot_disconnect(server):
     received: dict = {}
     pc, _xr = _browser_peer(received)

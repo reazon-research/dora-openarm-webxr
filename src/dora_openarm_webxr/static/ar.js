@@ -109,6 +109,7 @@ if (navigator.xr) {
         wristPanels === null &&
         instructionPanel === null,
       reticleDistance: configuration.panel?.distance,
+      distance: configuration.hud?.distance,
       // The gripper's force is drawn under the wrist videos, but the HUD's
       // socket is the only one carrying it. Join the modules here, where both
       // are available; wrist panels may be disabled by configuration.
@@ -330,6 +331,23 @@ if (navigator.xr) {
           source.handedness,
           gamepad.buttons[3]?.pressed === true,
         );
+        // Off unless the view configuration asks for it: on the robot the
+        // left stick drives the base, and the stick still reaches the node
+        // here as well. Its forward axis is the fourth under the xr-standard
+        // mapping.
+        if (
+          source.handedness === "left" &&
+          configuration.hud?.adjust_with_left_joystick === true &&
+          hudPanel &&
+          gamepad.axes.length >= 4
+        ) {
+          const settled = hudPanel.adjustDistance(gamepad.axes[3], time);
+          if (settled !== null) {
+            // Printed by the node, so the value can go into the view
+            // configuration.
+            sendControl({ type: "hud-distance", value: settled });
+          }
+        }
       }
     }
     sendFrameResponse(response);

@@ -466,6 +466,17 @@ class WebRTCServer:
         if payload.get("type") == "session-start":
             self._active_peer = pc
             self._on_session_start()
+        elif payload.get("type") == "hud-distance":
+            # Sent when the operator stops moving the HUD with the left
+            # thumbstick ("hud: adjust_with_left_joystick"), so the value
+            # can be copied into the view configuration.
+            value = payload.get("value")
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                print(
+                    f"HUD distance: {value:.2f} m (hud: distance: in the view "
+                    "configuration keeps it)",
+                    flush=True,
+                )
 
     def _handle_frame_message(self, message: object, pc) -> None:
         if pc is not self._active_peer:

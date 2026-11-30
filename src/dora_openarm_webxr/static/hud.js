@@ -75,6 +75,18 @@ export const PANELS = [
 ];
 const RETICLE = { defaultDistance: PANEL_DISTANCE, angularSize: 0.012 };
 
+// Moving the HUD with a thumbstick ("hud: adjust_with_left_joystick"). The
+// distance changes by a factor per second rather than by meters, so a push
+// feels the same near and far: full deflection doubles or halves it each
+// second. Beyond the limits the panels would be clipped by the near plane or
+// be too small to read.
+const DISTANCE_ADJUST = {
+  deadZone: 0.15,
+  factorPerSecond: 2.0,
+  min: 0.3,
+  max: 10.0,
+};
+
 // The figure rides lower than the lifter's travel alone would put it, so the
 // arms have somewhere to go when they swing up: at full lift with a shoulder
 // near its upper limit, the arm and its letter reach a long way above the hip,
@@ -187,6 +199,12 @@ class HudPanel {
   #contexts = new Map();
   #clears = false;
   #reticleDistance = RETICLE.defaultDistance;
+  // Where the panels hang. They are laid out in PANELS for PANEL_DISTANCE and
+  // scaled about the eyes from there, so a move changes only their depth:
+  // they keep the same size and place in the view.
+  #distance = PANEL_DISTANCE;
+  #adjusting = false;
+  #lastAdjustAt = null;
   #stale = true;
   #websocket = null;
   #buttonX = false;
@@ -223,11 +241,18 @@ class HudPanel {
   // the only one carrying it, so the message is handed straight on.
   #onGripperMode = null;
 
-  constructor({ clears, reticleDistance, onGripperMode }) {
+  constructor({ clears, reticleDistance, distance, onGripperMode }) {
     this.#clears = clears;
     this.#onGripperMode = onGripperMode ?? null;
     if (Number.isFinite(reticleDistance) && reticleDistance > 0) {
       this.#reticleDistance = reticleDistance;
+    }
+    // A configured HUD distance takes the reticle along, so the dot and the
+    // panels stay on one plane; without one, the reticle keeps the camera
+    // panel's depth as before.
+    if (Number.isFinite(distance) && distance > 0) {
+      this.#distance = this.#clampDistance(distance);
+      this.#reticleDistance = this.#distance;
     }
     for (const panel of PANELS) {
       const canvas = document.createElement("canvas");
@@ -739,13 +764,18 @@ class HudPanel {
         false,
         view.transform.inverse.matrix,
       );
+      const scale = this.#distance / PANEL_DISTANCE;
       for (const panel of PANELS) {
-        const halfWidth = panel.width / 2;
+        const halfWidth = (panel.width / 2) * scale;
         const halfHeight =
           (halfWidth * panel.canvas.height) / panel.canvas.width;
         gl.uniform2f(this.#uniforms.u_half_extent, halfWidth, halfHeight);
-        gl.uniform2f(this.#uniforms.u_center, panel.centerX, panel.centerY);
-        gl.uniform1f(this.#uniforms.u_distance, panel.distance);
+        gl.uniform2f(
+          this.#uniforms.u_center,
+          panel.centerX * scale,
+          panel.centerY * scale,
+        );
+        gl.uniform1f(this.#uniforms.u_distance, panel.distance * scale);
         gl.bindTexture(gl.TEXTURE_2D, this.#textures.get(panel.id));
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
@@ -760,6 +790,42 @@ class HudPanel {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
     gl.disable(gl.BLEND);
+  }
+
+  #clampDistance(distance) {
+    return Math.min(
+      DISTANCE_ADJUST.max,
+      Math.max(DISTANCE_ADJUST.min, distance),
+    );
+  }
+
+  get distance() {
+    return this.#distance;
+  }
+
+  // Called once per frame with the thumbstick's forward axis (-1 pushed
+  // away, +1 pulled back) and the frame time in milliseconds. Pushing away
+  // moves the HUD farther, pulling back brings it nearer. Returns the new
+  // distance once the stick comes back to rest after a move, so the caller
+  // can report the value to keep, and null otherwise.
+  adjustDistance(axis, now) {
+    const previous = this.#lastAdjustAt;
+    this.#lastAdjustAt = now;
+    if (!Number.isFinite(axis) || Math.abs(axis) < DISTANCE_ADJUST.deadZone) {
+      const settled = this.#adjusting;
+      this.#adjusting = false;
+      return settled ? this.#distance : null;
+    }
+    this.#adjusting = true;
+    if (previous === null) {
+      return null;
+    }
+    // Capped so a frame after a stall cannot fling the HUD across the room.
+    const seconds = Math.min(now - previous, 100) / 1000;
+    const factor = DISTANCE_ADJUST.factorPerSecond ** (-axis * seconds);
+    this.#distance = this.#clampDistance(this.#distance * factor);
+    this.#reticleDistance = this.#distance;
+    return null;
   }
 
   close() {
