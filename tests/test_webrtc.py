@@ -523,12 +523,17 @@ def test_configure_video_bitrate(monkeypatch, capsys):
     monkeypatch.setattr(webrtc.vpx, "DEFAULT_BITRATE", 1)
     monkeypatch.setattr(webrtc.vpx, "MIN_BITRATE", 1)
     monkeypatch.setattr(webrtc.vpx, "MAX_BITRATE", 1)
+    for name in ("DEFAULT_BITRATE", "MIN_BITRATE", "MAX_BITRATE"):
+        monkeypatch.setattr(webrtc.nvenc, name, 1)
 
     webrtc.configure_video_bitrate(8_000_000, 2_000_000, 12_000_000)
 
     assert webrtc.vpx.DEFAULT_BITRATE == 8_000_000
     assert webrtc.vpx.MIN_BITRATE == 2_000_000
     assert webrtc.vpx.MAX_BITRATE == 12_000_000
+    assert webrtc.nvenc.DEFAULT_BITRATE == 8_000_000
+    assert webrtc.nvenc.MIN_BITRATE == 2_000_000
+    assert webrtc.nvenc.MAX_BITRATE == 12_000_000
     encoder = webrtc.vpx.Vp8Encoder()
     assert encoder.target_bitrate == 8_000_000
     encoder.target_bitrate = 20_000_000
@@ -549,6 +554,87 @@ def test_configure_video_bitrate(monkeypatch, capsys):
 def test_configure_video_bitrate_rejects_invalid_range(target, minimum, maximum):
     with pytest.raises(ValueError, match="0 < minimum <= target <= maximum"):
         webrtc.configure_video_bitrate(target, minimum, maximum)
+
+
+@pytest.fixture
+def _nvenc(monkeypatch):
+    # configure_video_encoder("nvenc") without a GPU: the hardware check
+    # passes and the encoder is a stand-in. The patched globals are put back
+    # after the test.
+    class FakeNvenc:
+        pass
+
+    monkeypatch.setattr(webrtc.nvenc, "check_available", lambda: None)
+    monkeypatch.setattr(webrtc.nvenc, "NvencH264Encoder", FakeNvenc)
+    monkeypatch.setattr(webrtc.rtcrtpsender, "get_encoder", webrtc._aiortc_get_encoder)
+    monkeypatch.setattr(webrtc, "_video_encoder", "vp8")
+    webrtc.configure_video_encoder("nvenc")
+    return FakeNvenc
+
+
+def test_configure_video_encoder_nvenc(_nvenc):
+    from aiortc.rtcrtpparameters import RTCRtpCodecParameters
+
+    h264 = RTCRtpCodecParameters(
+        mimeType="video/H264", clockRate=90000, payloadType=102
+    )
+    vp8 = RTCRtpCodecParameters(mimeType="video/VP8", clockRate=90000, payloadType=96)
+    assert isinstance(webrtc.rtcrtpsender.get_encoder(h264), _nvenc)
+    assert isinstance(webrtc.rtcrtpsender.get_encoder(vp8), webrtc.vpx.Vp8Encoder)
+
+    webrtc.configure_video_encoder("vp8")
+    assert webrtc.rtcrtpsender.get_encoder is webrtc._aiortc_get_encoder
+
+
+def test_configure_video_encoder_rejects(monkeypatch):
+    monkeypatch.setattr(webrtc.rtcrtpsender, "get_encoder", webrtc._aiortc_get_encoder)
+    monkeypatch.setattr(webrtc, "_video_encoder", "vp8")
+    with pytest.raises(ValueError, match="vp8, nvenc"):
+        webrtc.configure_video_encoder("vp9")
+
+    def unavailable():
+        raise RuntimeError("no nvh264enc")
+
+    monkeypatch.setattr(webrtc.nvenc, "check_available", unavailable)
+    with pytest.raises(RuntimeError, match="no nvh264enc"):
+        webrtc.configure_video_encoder("nvenc")
+    assert webrtc.rtcrtpsender.get_encoder is webrtc._aiortc_get_encoder
+    assert webrtc._video_encoder == "vp8"
+
+
+def _first_video_codec(sdp):
+    # The codec of the first payload type on each m=video line.
+    lines = sdp.splitlines()
+    names = {}
+    for line in lines:
+        if line.startswith("a=rtpmap:"):
+            payload_type, name = line[len("a=rtpmap:") :].split(" ", 1)
+            names[payload_type] = name.split("/")[0]
+    return [names[line.split()[3]] for line in lines if line.startswith("m=video")]
+
+
+@pytest.mark.parametrize("encoder", ["vp8", "nvenc"])
+def test_answer_video_codec(request, encoder):
+    # Browsers offer VP8 first; with NVENC the answer puts H.264 first so
+    # the node sends H.264.
+    if encoder == "nvenc":
+        request.getfixturevalue("_nvenc")
+    codecs = asyncio.run(_run_answer_codecs())
+    assert codecs and set(codecs) == {"VP8" if encoder == "vp8" else "H264"}
+
+
+async def _run_answer_codecs():
+    server = webrtc.WebRTCServer(
+        on_frame=lambda frame: None, on_session_start=lambda: None
+    )
+    pc, _ = _browser_peer({})
+    try:
+        await pc.setLocalDescription(await pc.createOffer())
+        assert _first_video_codec(pc.localDescription.sdp)[0] == "VP8"
+        return _first_video_codec(await server.answer(pc.localDescription.sdp))
+    finally:
+        await pc.close()
+        await server.close()
 
 
 def test_theta_and_wrist_track_roles(monkeypatch):

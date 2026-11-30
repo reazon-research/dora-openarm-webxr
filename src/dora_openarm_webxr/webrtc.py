@@ -54,10 +54,11 @@ from aiortc import (
     RTCPeerConnection,
     RTCSessionDescription,
 )
+from aiortc import rtcrtpsender
 from aiortc.codecs import vpx
 from aiortc.mediastreams import VideoStreamTrack
 
-from . import theta, video
+from . import nvenc, theta, video
 
 # RTP video clock; pts for outgoing frames are expressed in this rate.
 _CLOCK_RATE = 90_000
@@ -81,9 +82,15 @@ DEFAULT_VIDEO_MAX_BITRATE = vpx.MAX_BITRATE
 # service crossing NAT must pass its own STUN/TURN list through ``ice_servers``.
 ICE_SERVERS: list[RTCIceServer] = []
 
+# "vp8": aiortc's software VP8. "nvenc": H.264 from NVIDIA's hardware encoder
+# (Jetson), preferred over VP8 whenever the browser offers H.264.
+VIDEO_ENCODERS = ("vp8", "nvenc")
+_video_encoder = "vp8"
+_aiortc_get_encoder = rtcrtpsender.get_encoder
+
 
 def configure_video_bitrate(target: int, minimum: int, maximum: int) -> None:
-    """Set the target and REMB range of every VP8 encoder, in bits per second.
+    """Set the target and REMB range of every video encoder, in bits per second.
 
     aiortc constructs one encoder per active video track and peer. Its receiver
     bandwidth estimate may move the target after startup, clamped to the given
@@ -94,14 +101,64 @@ def configure_video_bitrate(target: int, minimum: int, maximum: int) -> None:
             "must satisfy 0 < minimum <= target <= maximum, got "
             f"{minimum} <= {target} <= {maximum}"
         )
-    vpx.DEFAULT_BITRATE = target
-    vpx.MIN_BITRATE = minimum
-    vpx.MAX_BITRATE = maximum
+    vpx.DEFAULT_BITRATE = nvenc.DEFAULT_BITRATE = target
+    vpx.MIN_BITRATE = nvenc.MIN_BITRATE = minimum
+    vpx.MAX_BITRATE = nvenc.MAX_BITRATE = maximum
     print(
-        "WebRTC VP8 bitrate: "
+        "WebRTC video bitrate: "
         f"target {target} bps, range {minimum}-{maximum} bps per track",
         flush=True,
     )
+
+
+def configure_video_encoder(name: str) -> None:
+    """Choose the video encoder, once at startup.
+
+    ``nvenc`` checks that the hardware encoder works (RuntimeError if not),
+    makes aiortc build an NVENC encoder for every H.264 track, and has each
+    answer list H.264 before VP8. A browser that offers no H.264 still gets
+    VP8.
+    """
+    global _video_encoder
+    if name not in VIDEO_ENCODERS:
+        raise ValueError(f"must be one of {', '.join(VIDEO_ENCODERS)}, got {name!r}")
+    if name == "nvenc":
+        nvenc.check_available()
+        rtcrtpsender.get_encoder = _get_encoder
+    else:
+        rtcrtpsender.get_encoder = _aiortc_get_encoder
+    _video_encoder = name
+    print(
+        "WebRTC video encoder: "
+        + (
+            "H.264 on NVENC (VP8 if the browser has no H.264)"
+            if name == "nvenc"
+            else "VP8"
+        ),
+        flush=True,
+    )
+
+
+def _get_encoder(codec):
+    """Return aiortc's encoder for a codec, but NVENC for H.264."""
+    if codec.mimeType.lower() == "video/h264":
+        return nvenc.NvencH264Encoder()
+    return _aiortc_get_encoder(codec)
+
+
+def _prefer_h264(pc: RTCPeerConnection) -> None:
+    """List H.264 first in every video transceiver's negotiated codecs.
+
+    aiortc keeps the offer's codec order, and browsers offer VP8 first; the
+    answer, and so what this node sends, uses the first codec in the list.
+    aiortc fixes the list while setting the remote description, before any
+    public API could reorder it.
+    """
+    for transceiver in pc.getTransceivers():
+        if transceiver.kind == "video":
+            transceiver._codecs.sort(
+                key=lambda codec: codec.mimeType.lower() != "video/h264"
+            )
 
 
 def parse_ice_servers(text: str) -> list[RTCIceServer]:
@@ -380,6 +437,8 @@ class WebRTCServer:
         )
         for role in roles:
             pc.addTrack(_JpegVideoTrack(role, clock))
+        if _video_encoder == "nvenc":
+            _prefer_h264(pc)
         await pc.setLocalDescription(await pc.createAnswer())
         return pc.localDescription.sdp
 

@@ -464,7 +464,8 @@ as the headset. Camera frames are not duplicated onto the old `/video`,
 
 ## WebRTC video bitrate
 
-The node uses aiortc's VP8 encoder. Its bitrate can be tuned per video track
+The node uses aiortc's VP8 encoder by default (see below for NVENC). Its
+bitrate can be tuned per video track
 with `--video-bitrate`, `--video-min-bitrate` and `--video-max-bitrate`, or the
 corresponding environment variables. The initial target may move within the
 configured range as receiver bandwidth feedback arrives.
@@ -484,6 +485,28 @@ both wrist cameras, the example starts three encoders at 8 Mbps each. Opening
 `/monitor` creates another peer and another three encoders, so account for both
 the extra bandwidth and CPU load when tuning it. Restart the node to apply a
 change.
+
+### Hardware H.264 (NVENC)
+
+On an NVIDIA Jetson (tested on a Jetson AGX Thor), `--video-encoder nvenc` or
+`WEBRTC_VIDEO_ENCODER: nvenc` encodes H.264 on the hardware encoder instead of
+VP8 on the CPU. For two 1920x1536 tracks at 30 fps this cut the encoder's CPU
+use from about 6.5 cores to under one and its delay from about 33 ms to about
+17 ms, and it sends the bitrate it is given (aiortc's VP8 sent about twice the
+target). The same bitrate settings apply.
+
+It needs GStreamer's `nvh264enc` and Python's GStreamer bindings from the
+system (`python3-gi`, `gir1.2-gstreamer-1.0`, NVIDIA's GStreamer plugins). In a
+virtual environment the bindings are taken from `/usr/lib/python3/dist-packages`,
+so the environment must use the system's Python version. The node checks the
+encoder at startup and exits with an error if it does not work. The answer lists
+H.264 before VP8; a browser that offers no H.264 still gets VP8.
+
+```yaml
+env:
+  WEBRTC_VIDEO_ENCODER: nvenc
+  WEBRTC_VIDEO_BITRATE: "4000000"
+```
 
 For example, wire an independently normalized waist signal into the
 WebXR node with:
@@ -632,9 +655,10 @@ useful in a dora-rs dataflow YAML.
 | `--answer-host`          | `ANSWER_HOST`          | `127.0.0.1` | The host to write the SDP answer to in WebRTC-only mode.                          |
 | `--answer-port`          | `ANSWER_PORT`          | (required with `--offer`) | The port to write the SDP answer to in WebRTC-only mode.            |
 | `--connect-timeout`      | `CONNECT_TIMEOUT`      | `60`        | Seconds to wait for the browser to connect in WebRTC-only mode.                   |
-| `--video-bitrate`        | `WEBRTC_VIDEO_BITRATE` | `500000`    | Initial VP8 bitrate in bits per second for each video track.                      |
-| `--video-min-bitrate`    | `WEBRTC_VIDEO_MIN_BITRATE` | `250000` | Minimum per-track VP8 bitrate after receiver bandwidth feedback.                  |
-| `--video-max-bitrate`    | `WEBRTC_VIDEO_MAX_BITRATE` | `1500000` | Maximum per-track VP8 bitrate after receiver bandwidth feedback.                  |
+| `--video-encoder`        | `WEBRTC_VIDEO_ENCODER` | `vp8`       | `vp8` (aiortc, CPU) or `nvenc` (H.264 on NVIDIA's hardware encoder).              |
+| `--video-bitrate`        | `WEBRTC_VIDEO_BITRATE` | `500000`    | Initial video bitrate in bits per second for each video track.                    |
+| `--video-min-bitrate`    | `WEBRTC_VIDEO_MIN_BITRATE` | `250000` | Minimum per-track video bitrate after receiver bandwidth feedback.                  |
+| `--video-max-bitrate`    | `WEBRTC_VIDEO_MAX_BITRATE` | `1500000` | Maximum per-track video bitrate after receiver bandwidth feedback.                  |
 | `--gripper-open-angle-left` | `GRIPPER_OPEN_ANGLE_LEFT` | `1.57`   | The left gripper's angle in radians while its trigger is released. |
 | `--gripper-closed-angle-left` | `GRIPPER_CLOSED_ANGLE_LEFT` | `-0.4` | The left gripper's angle in radians with its trigger fully pulled, which is how far in that hand grips. Past zero asks for more than the closed jaws can reach, so the grip holds an object rather than touching it; short of zero stops the jaws apart. The trigger interpolates between this and the open angle. |
 | `--gripper-open-angle-right` | `GRIPPER_OPEN_ANGLE_RIGHT` | `-1.57` | The right gripper's angle in radians while its trigger is released. The sign is opposite the left one because the two grippers open across opposite ends of the same axis. |

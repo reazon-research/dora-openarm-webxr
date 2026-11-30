@@ -1030,13 +1030,24 @@ def main():
         ),
     )
     parser.add_argument(
+        "--video-encoder",
+        choices=webrtc.VIDEO_ENCODERS,
+        default=os.getenv("WEBRTC_VIDEO_ENCODER", "vp8"),
+        help=(
+            "Video encoder: vp8 (aiortc, on the CPU) or nvenc (H.264 on "
+            "NVIDIA's hardware encoder through GStreamer's nvh264enc, e.g. "
+            "on a Jetson; VP8 is still used if the browser offers no H.264) "
+            "(default: vp8)"
+        ),
+    )
+    parser.add_argument(
         "--video-bitrate",
         type=int,
         default=int(
             os.getenv("WEBRTC_VIDEO_BITRATE", str(webrtc.DEFAULT_VIDEO_BITRATE))
         ),
         help=(
-            "Initial VP8 bitrate in bits per second for each video track "
+            "Initial video bitrate in bits per second for each video track "
             f"(default: {webrtc.DEFAULT_VIDEO_BITRATE})"
         ),
     )
@@ -1047,7 +1058,7 @@ def main():
             os.getenv("WEBRTC_VIDEO_MIN_BITRATE", str(webrtc.DEFAULT_VIDEO_MIN_BITRATE))
         ),
         help=(
-            "Minimum VP8 bitrate after receiver bandwidth feedback, per track "
+            "Minimum video bitrate after receiver bandwidth feedback, per track "
             f"(default: {webrtc.DEFAULT_VIDEO_MIN_BITRATE})"
         ),
     )
@@ -1058,7 +1069,7 @@ def main():
             os.getenv("WEBRTC_VIDEO_MAX_BITRATE", str(webrtc.DEFAULT_VIDEO_MAX_BITRATE))
         ),
         help=(
-            "Maximum VP8 bitrate after receiver bandwidth feedback, per track "
+            "Maximum video bitrate after receiver bandwidth feedback, per track "
             f"(default: {webrtc.DEFAULT_VIDEO_MAX_BITRATE})"
         ),
     )
@@ -1243,6 +1254,10 @@ def main():
         )
     except ValueError as error:
         parser.error(f"video bitrate configuration: {error}")
+    try:
+        webrtc.configure_video_encoder(args.video_encoder)
+    except RuntimeError as error:
+        parser.error(f"--video-encoder {args.video_encoder}: {error}")
 
     video.configure(args)
     theta.configure(video.view_configuration())
