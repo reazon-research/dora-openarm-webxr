@@ -737,3 +737,36 @@ def test_configure_video_frame_rate(monkeypatch):
     assert webrtc.nvenc.FRAME_RATE == 50
     with pytest.raises(ValueError, match="positive"):
         webrtc.configure_video_frame_rate(0)
+
+
+def test_print_headset_stats(capsys):
+    previous: dict = {}
+    first = {
+        "t": 0,
+        "streams": [{"ssrc": 1, "framesDecoded": 0, "jitterBufferEmittedCount": 0}],
+    }
+    later = {
+        "t": 6000,
+        "rtt": 0.012,
+        "streams": [
+            {
+                "ssrc": 1,
+                "framesDecoded": 180,
+                "jitterBufferEmittedCount": 180,
+                "jitterBufferDelay": 5.4,
+                "totalDecodeTime": 0.9,
+                "totalProcessingDelay": 7.2,
+                "packetsLost": 2,
+                "freezeCount": 1,
+            }
+        ],
+    }
+    webrtc._print_headset_stats(first, previous)
+    assert capsys.readouterr().out == ""
+    webrtc._print_headset_stats(later, previous)
+    out = capsys.readouterr().out
+    assert "30 fps" in out
+    assert "jitter buffer 30 ms" in out
+    assert "decode 5.0 ms" in out
+    assert "packet-to-decoded 40 ms" in out
+    assert "round trip 12 ms" in out

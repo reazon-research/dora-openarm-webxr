@@ -95,6 +95,94 @@ async function selectedProtocol(pc) {
   }
 }
 
+// Ask the browser to hold video frames for this many milliseconds before
+// showing them, when the node configures it (WEBRTC_JITTER_BUFFER_TARGET_MS).
+// Otherwise the browser picks its own, adapting to the network.
+function applyJitterBufferTarget(pc, milliseconds) {
+  if (typeof milliseconds !== "number") {
+    return;
+  }
+  for (const receiver of pc.getReceivers()) {
+    if (receiver.track?.kind !== "video") {
+      continue;
+    }
+    try {
+      receiver.jitterBufferTarget = milliseconds;
+    } catch (_error) {
+      // Older browsers: the earlier, non-standard name, in seconds.
+      receiver.playoutDelayHint = milliseconds / 1000;
+    }
+  }
+}
+
+// While the node traces latency, send it the browser's receive side once
+// a second: how long frames sit in the jitter buffer, decode, freezes and
+// losses. Totals, so the node can work out averages between any two.
+const VIDEO_STAT_KEYS = [
+  "ssrc",
+  "mid",
+  "framesReceived",
+  "framesDecoded",
+  "framesDropped",
+  "keyFramesDecoded",
+  "totalDecodeTime",
+  "totalProcessingDelay",
+  "jitterBufferDelay",
+  "jitterBufferTargetDelay",
+  "jitterBufferMinimumDelay",
+  "jitterBufferEmittedCount",
+  "totalInterFrameDelay",
+  "freezeCount",
+  "totalFreezesDuration",
+  "packetsReceived",
+  "packetsLost",
+  "nackCount",
+  "pliCount",
+  "bytesReceived",
+  "jitter",
+  "decoderImplementation",
+];
+
+function reportVideoStats(pc, getControl, isClosed) {
+  const timer = setInterval(async () => {
+    const control = getControl();
+    if (isClosed() || !control || control.readyState !== "open") {
+      if (isClosed()) {
+        clearInterval(timer);
+      }
+      return;
+    }
+    let stats;
+    try {
+      stats = await pc.getStats();
+    } catch (_error) {
+      return;
+    }
+    const streams = [];
+    let rtt = null;
+    for (const report of stats.values()) {
+      if (report.type === "inbound-rtp" && report.kind === "video") {
+        const stream = {};
+        for (const key of VIDEO_STAT_KEYS) {
+          if (report[key] !== undefined) {
+            stream[key] = report[key];
+          }
+        }
+        streams.push(stream);
+      } else if (
+        report.type === "candidate-pair" &&
+        report.nominated &&
+        typeof report.currentRoundTripTime === "number"
+      ) {
+        rtt = report.currentRoundTripTime;
+      }
+    }
+    control.send(
+      JSON.stringify({ type: "video-stats", t: Date.now(), streams, rtt }),
+    );
+  }, 1000);
+}
+
 // Connect to the node and resolve once it has said how to draw itself.
 //
 // `signal` takes the offer SDP and resolves with the answer SDP, so a
@@ -222,6 +310,14 @@ export async function connect({ signal = postOffer, onState = () => {} } = {}) {
         }
       }
     });
+    applyJitterBufferTarget(pc, payload.jitter_buffer_target_ms);
+    if (payload.video_stats === true) {
+      reportVideoStats(
+        pc,
+        () => control,
+        () => closed,
+      );
+    }
     const protocol = await selectedProtocol(pc);
     onState(`WebRTC connected (${protocol})`);
 

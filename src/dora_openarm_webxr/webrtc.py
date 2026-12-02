@@ -82,6 +82,10 @@ DEFAULT_VIDEO_MAX_BITRATE = vpx.MAX_BITRATE
 # service crossing NAT must pass its own STUN/TURN list through ``ice_servers``.
 ICE_SERVERS: list[RTCIceServer] = []
 
+# Asked of the browser's video receivers (RTCRtpReceiver.jitterBufferTarget)
+# when set; None leaves the browser's own adaptive choice.
+JITTER_BUFFER_TARGET_MS: float | None = None
+
 # "vp8": aiortc's software VP8. "nvenc": H.264 from NVIDIA's hardware encoder
 # (Jetson), preferred over VP8 whenever the browser offers H.264.
 VIDEO_ENCODERS = ("vp8", "nvenc")
@@ -295,6 +299,50 @@ class _JpegVideoTrack(VideoStreamTrack):
         return frame
 
 
+def _print_headset_stats(payload: dict, previous: dict) -> None:
+    """Print the browser's receive side since its last report, per stream.
+
+    Every few seconds rather than every report, so the log stays readable.
+    """
+    now = payload.get("t", 0)
+    streams = payload.get("streams") or []
+    first = previous.get("t")
+    if first is None:
+        previous["t"] = now
+        previous["streams"] = {s.get("ssrc"): s for s in streams}
+        return
+    if now - first < 5000:
+        return
+    parts = []
+    for stream in streams:
+        before = previous["streams"].get(stream.get("ssrc"))
+        if not before:
+            continue
+
+        def delta(key, stream=stream, before=before):
+            return (stream.get(key) or 0) - (before.get(key) or 0)
+
+        frames = delta("framesDecoded")
+        emitted = delta("jitterBufferEmittedCount")
+        if frames <= 0:
+            continue
+        parts.append(
+            f"{frames * 1000 / (now - first):.0f} fps, "
+            f"jitter buffer {1000 * delta('jitterBufferDelay') / max(emitted, 1):.0f} ms, "
+            f"decode {1000 * delta('totalDecodeTime') / frames:.1f} ms, "
+            f"packet-to-decoded {1000 * delta('totalProcessingDelay') / frames:.0f} ms, "
+            f"lost {delta('packetsLost')}, freezes {delta('freezeCount')}"
+        )
+    rtt = payload.get("rtt")
+    if parts:
+        rtt_text = (
+            f"; round trip {rtt * 1000:.0f} ms" if isinstance(rtt, (int, float)) else ""
+        )
+        print("Headset video: " + " | ".join(parts) + rtt_text, flush=True)
+    previous["t"] = now
+    previous["streams"] = {s.get("ssrc"): s for s in streams}
+
+
 def _i420_frame(data: bytes, width: int, height: int) -> av.VideoFrame:
     """Wrap a raw I420 image from the camera node as a video frame.
 
@@ -350,6 +398,7 @@ class WebRTCServer:
         self._on_session_start = on_session_start
         self._on_session_end = on_session_end
         self._active_peer = None
+        self._headset_stats: dict = {}
         self._calibration_enabled = calibration_enabled
         self._ice_servers = ice_servers
         self._pcs: set = set()
@@ -518,6 +567,10 @@ class WebRTCServer:
                         # Which panel each video track feeds, in negotiation
                         # order. A track itself carries no application role.
                         "tracks": self._track_roles.get(pc, []),
+                        # The page reports its WebRTC receive stats once a
+                        # second while the latency trace is on.
+                        "video_stats": trace.enabled(),
+                        "jitter_buffer_target_ms": JITTER_BUFFER_TARGET_MS,
                     }
                 )
             )
@@ -576,6 +629,11 @@ class WebRTCServer:
         if payload.get("type") == "session-start":
             self._active_peer = pc
             self._on_session_start()
+        elif payload.get("type") == "video-stats":
+            trace.record(
+                "headset", stats=payload.get("streams"), rtt=payload.get("rtt")
+            )
+            _print_headset_stats(payload, self._headset_stats)
         elif payload.get("type") == "hud-distance":
             # Sent when the operator stops moving the HUD with the left
             # thumbstick ("hud: adjust_with_left_joystick"), so the value

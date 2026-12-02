@@ -1266,6 +1266,10 @@ def main():
     except ValueError as error:
         parser.error(f"video bitrate configuration: {error}")
     trace.configure(os.getenv("WEBRTC_TRACE_FILE"))
+    if os.getenv("WEBRTC_JITTER_BUFFER_TARGET_MS"):
+        webrtc.JITTER_BUFFER_TARGET_MS = float(
+            os.environ["WEBRTC_JITTER_BUFFER_TARGET_MS"]
+        )
     try:
         webrtc.configure_video_frame_rate(args.video_frame_rate)
     except ValueError as error:
