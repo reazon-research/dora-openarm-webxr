@@ -1043,6 +1043,15 @@ def main():
         ),
     )
     parser.add_argument(
+        "--video-frame-rate",
+        type=int,
+        default=int(os.getenv("WEBRTC_VIDEO_FRAME_RATE", "30")),
+        help=(
+            "Frames per second the cameras send, for NVENC's rate control: "
+            "it spends bitrate / frame rate bits per frame (default: 30)"
+        ),
+    )
+    parser.add_argument(
         "--video-bitrate",
         type=int,
         default=int(
@@ -1257,6 +1266,10 @@ def main():
     except ValueError as error:
         parser.error(f"video bitrate configuration: {error}")
     trace.configure(os.getenv("WEBRTC_TRACE_FILE"))
+    try:
+        webrtc.configure_video_frame_rate(args.video_frame_rate)
+    except ValueError as error:
+        parser.error(f"--video-frame-rate: {error}")
     try:
         webrtc.configure_video_encoder(args.video_encoder)
     except RuntimeError as error:

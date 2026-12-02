@@ -40,6 +40,10 @@ from . import trace
 DEFAULT_BITRATE = 4_000_000
 MIN_BITRATE = 1_000_000
 MAX_BITRATE = 12_000_000
+# Frames per second the camera sends. NVENC's rate control gives each frame
+# bitrate / FRAME_RATE bits, so a camera running faster than this sends
+# more than the bitrate (set by webrtc.configure_video_frame_rate).
+FRAME_RATE = 30
 
 # Where Ubuntu's python3-gi lives. PyGObject cannot be installed from PyPI
 # without the GObject Introspection headers, and a virtual environment hides
@@ -144,7 +148,7 @@ class NvencH264Encoder(Encoder):
         self._pipeline = gst.parse_launch(
             "appsrc name=src format=time "
             f"caps=video/x-raw,format=I420,width={width},height={height},"
-            "framerate=0/1 "
+            f"framerate={FRAME_RATE}/1 "
             "! nvh264enc name=enc rc-mode=cbr-ld-hq preset=low-latency-hq "
             "zerolatency=true bframes=0 rc-lookahead=0 gop-size=-1 aud=false "
             f"bitrate={self._kbps} "

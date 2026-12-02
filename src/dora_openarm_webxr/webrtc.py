@@ -111,6 +111,13 @@ def configure_video_bitrate(target: int, minimum: int, maximum: int) -> None:
     )
 
 
+def configure_video_frame_rate(fps: int) -> None:
+    """Tell the NVENC encoder how many frames per second to expect."""
+    if fps <= 0:
+        raise ValueError(f"must be positive, got {fps}")
+    nvenc.FRAME_RATE = fps
+
+
 def configure_video_encoder(name: str) -> None:
     """Choose the video encoder, once at startup.
 

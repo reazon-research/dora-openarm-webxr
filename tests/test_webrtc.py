@@ -729,3 +729,11 @@ def test_i420_frame_round_trip():
     assert (frame.width, frame.height, frame.format.name) == (width, height, "yuv420p")
     assert frame.to_ndarray().tobytes() == data
     assert frame.opaque is data
+
+
+def test_configure_video_frame_rate(monkeypatch):
+    monkeypatch.setattr(webrtc.nvenc, "FRAME_RATE", 30)
+    webrtc.configure_video_frame_rate(50)
+    assert webrtc.nvenc.FRAME_RATE == 50
+    with pytest.raises(ValueError, match="positive"):
+        webrtc.configure_video_frame_rate(0)
