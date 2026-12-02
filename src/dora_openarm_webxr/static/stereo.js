@@ -26,6 +26,20 @@
 // Giving it more than the camera really sees fills more of the view but
 // magnifies. All of these numbers come from the node, which pushes them
 // over the "control" data channel when the connection opens.
+//
+// With a rectification ("stereo: rectify_file" in the view configuration:
+// the lens model and each eye's rotation, from the bench's stereo_calib.py)
+// the page can also straighten the raw fisheye images itself, per pixel:
+// for every pixel of the display it works out the direction it looks in,
+// turns that into the camera's frame and looks up where the lens put that
+// direction in the image. "stereo: modes" lists the views to cycle through
+// with Y on the left controller:
+//
+//   raw          the image as it is, on the flat panel described above
+//   straight     straightened and life-size, locked to the head
+//   look_around  straightened and life-size, fixed in the room facing
+//                where the head faced when it was picked, so turning the
+//                head shows the rest of a wide lens's view
 
 import { createVideoSource } from "./video-source.js";
 
@@ -59,7 +73,61 @@ void main() {
 }
 `;
 
+// Full-viewport pass for the straightened views: every fragment computes
+// its own view direction from the projection, so nothing about the panel's
+// size or distance matters.
+const LENS_VERTEX_SHADER = `
+attribute vec2 a_corner;
+varying vec2 v_ndc;
+void main() {
+  gl_Position = vec4(a_corner, 0.0, 1.0);
+  v_ndc = a_corner;
+}
+`;
+
+// Kannala-Brandt fisheye model, as OpenCV's cv2.fisheye: a direction at
+// angle theta from the axis lands at f * theta * (1 + k1 theta^2 + ...)
+// pixels from the image center.
+const LENS_FRAGMENT_SHADER = `
+precision highp float;
+uniform sampler2D u_texture;
+// Column-major projection terms: x_ndc = (P0 x + P8 z) / -z, likewise y.
+uniform vec4 u_projection_terms;
+uniform mat3 u_to_camera;
+uniform vec4 u_lens;
+uniform vec4 u_distortion;
+uniform vec2 u_image_size;
+uniform float u_max_theta;
+varying vec2 v_ndc;
+void main() {
+  vec3 ray = vec3(
+    (v_ndc.x + u_projection_terms.z) / u_projection_terms.x,
+    (v_ndc.y + u_projection_terms.w) / u_projection_terms.y,
+    -1.0);
+  vec3 c = u_to_camera * ray;
+  float rxy = length(c.xy);
+  float theta = atan(rxy, c.z);
+  if (theta > u_max_theta) {
+    discard;
+  }
+  float t2 = theta * theta;
+  float r = theta * (1.0 + t2 * (u_distortion.x + t2 * (u_distortion.y +
+    t2 * (u_distortion.z + t2 * u_distortion.w))));
+  vec2 direction = rxy > 1e-9 ? c.xy / rxy : vec2(0.0);
+  vec2 uv = (u_lens.zw + u_lens.xy * r * direction) / u_image_size;
+  if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
+    discard;
+  }
+  // Image row 0 is texture row 0 (no flip on upload).
+  gl_FragColor = texture2D(u_texture, uv);
+}
+`;
+
 const EYES = ["left", "right"];
+const MODES = ["raw", "straight", "look_around"];
+// Past this angle the lens model folds back on itself (and the image
+// circle ends); nothing is drawn there.
+const MAX_THETA = (105 * Math.PI) / 180;
 
 // Used when the configuration misses the stereo-only sections.
 const DEFAULT_CAMERA = { horizontal_fov: 79.4, vertical_fov: 50.1 };
@@ -74,6 +142,55 @@ function compile(gl, type, source) {
   return shader;
 }
 
+function link(gl, vertexSource, fragmentSource) {
+  const program = gl.createProgram();
+  gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, vertexSource));
+  gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, fragmentSource));
+  gl.linkProgram(program);
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+    throw new Error(gl.getProgramInfoLog(program));
+  }
+  return program;
+}
+
+// 3x3 matrices as row-major arrays of rows.
+function multiply(a, b) {
+  return a.map((row) =>
+    [0, 1, 2].map(
+      (j) => row[0] * b[0][j] + row[1] * b[1][j] + row[2] * b[2][j],
+    ),
+  );
+}
+
+function transpose(m) {
+  return [0, 1, 2].map((i) => [m[0][i], m[1][i], m[2][i]]);
+}
+
+function fromQuaternion({ x, y, z, w }) {
+  return [
+    [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+    [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+    [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+  ];
+}
+
+function aboutY(angle) {
+  const c = Math.cos(angle);
+  const s = Math.sin(angle);
+  return [
+    [c, 0, s],
+    [0, 1, 0],
+    [-s, 0, c],
+  ];
+}
+
+// WebXR looks down -z with y up; OpenCV's camera looks down +z with y down.
+const XR_TO_OPENCV = [
+  [1, 0, 0],
+  [0, -1, 0],
+  [0, 0, -1],
+];
+
 class StereoPanel {
   #gl = null;
   #program = null;
@@ -84,6 +201,13 @@ class StereoPanel {
   #sources = { left: null, right: null };
   #size = { width: 0, height: 0 };
   #configuration = null;
+  #lens = { program: null, attributes: {}, uniforms: {} };
+  #modes = ["raw"];
+  #mode = "raw";
+  #modeButton = false;
+  // Rotation from the room to the straightened cameras' frame in the
+  // look-around view: the head's heading when that view was picked.
+  #roomToForward = null;
 
   constructor(configuration, tracks) {
     this.#configuration = configuration;
@@ -93,19 +217,58 @@ class StereoPanel {
       const track = tracks ? tracks[eye] : null;
       this.#sources[eye] = track ? createVideoSource(track) : null;
     }
+    const stereo = configuration?.stereo || {};
+    const wanted = Array.isArray(stereo.modes) ? stereo.modes : ["raw"];
+    // The straightened views need the rectification.
+    this.#modes = wanted.filter(
+      (mode) => MODES.includes(mode) && (mode === "raw" || stereo.rectify),
+    );
+    if (this.#modes.length === 0) {
+      this.#modes = ["raw"];
+    }
+    this.#mode = this.#modes[0];
+  }
+
+  get mode() {
+    return this.#mode;
+  }
+
+  // Called every frame with whether the mode button (Y) is held. Returns
+  // the new mode on a press that changed it, otherwise null.
+  setModeButton(pressed) {
+    const press = pressed && !this.#modeButton;
+    this.#modeButton = pressed;
+    if (!press || this.#modes.length < 2) {
+      return null;
+    }
+    const next = (this.#modes.indexOf(this.#mode) + 1) % this.#modes.length;
+    this.#mode = this.#modes[next];
+    this.#roomToForward = null;
+    return this.#mode;
   }
 
   // Called once the WebXR session has created its WebGL context.
   attach(gl) {
     this.#gl = gl;
-    const program = gl.createProgram();
-    gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX_SHADER));
-    gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER));
-    gl.linkProgram(program);
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-      throw new Error(gl.getProgramInfoLog(program));
-    }
+    const program = link(gl, VERTEX_SHADER, FRAGMENT_SHADER);
     this.#program = program;
+
+    if (this.#modes.some((mode) => mode !== "raw")) {
+      const lens = link(gl, LENS_VERTEX_SHADER, LENS_FRAGMENT_SHADER);
+      this.#lens.program = lens;
+      this.#lens.attributes.corner = gl.getAttribLocation(lens, "a_corner");
+      for (const name of [
+        "u_texture",
+        "u_projection_terms",
+        "u_to_camera",
+        "u_lens",
+        "u_distortion",
+        "u_image_size",
+        "u_max_theta",
+      ]) {
+        this.#lens.uniforms[name] = gl.getUniformLocation(lens, name);
+      }
+    }
 
     this.#attributes.corner = gl.getAttribLocation(program, "a_corner");
     for (const name of [
@@ -168,11 +331,14 @@ class StereoPanel {
     ];
   }
 
-  render(session, space, frame) {
+  // `space` is the one "panel: lock" names (the head, for stereo);
+  // `roomSpace` is the room, for the look-around view.
+  render(session, space, frame, roomSpace) {
     if (!this.#gl || !this.#configuration) {
       return;
     }
-    const pose = frame.getViewerPose(space);
+    const lookAround = this.#mode === "look_around" && roomSpace;
+    const pose = frame.getViewerPose(lookAround ? roomSpace : space);
     if (!pose) {
       return;
     }
@@ -186,6 +352,11 @@ class StereoPanel {
     gl.disable(gl.DEPTH_TEST);
 
     this.#upload();
+
+    if (this.#mode !== "raw" && this.#lens.program) {
+      this.#renderStraightened(layer, pose, lookAround);
+      return;
+    }
 
     const distance = this.#configuration.panel.distance;
     const camera = this.#configuration.camera || DEFAULT_CAMERA;
@@ -217,6 +388,69 @@ class StereoPanel {
       );
       const offset = this.#uvOffset(eye);
       gl.uniform2f(this.#uniforms.u_uv_offset, offset[0], offset[1]);
+      gl.bindTexture(gl.TEXTURE_2D, this.#textures[eye]);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+  }
+
+  #renderStraightened(layer, pose, lookAround) {
+    const gl = this.#gl;
+    const rectify = this.#configuration.stereo.rectify;
+    const [[fx, , cx], [, fy, cy]] = rectify.K;
+    const [k1 = 0, k2 = 0, k3 = 0, k4 = 0] = rectify.D;
+    const uniforms = this.#lens.uniforms;
+
+    if (lookAround && !this.#roomToForward) {
+      // Face the way the head faces now, level: only its heading counts,
+      // so the horizon stays where the cameras' is.
+      const head = fromQuaternion(pose.transform.orientation);
+      const heading = Math.atan2(head[0][2], head[2][2]);
+      this.#roomToForward = aboutY(-heading);
+    }
+
+    gl.useProgram(this.#lens.program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#buffer);
+    gl.enableVertexAttribArray(this.#lens.attributes.corner);
+    gl.vertexAttribPointer(
+      this.#lens.attributes.corner,
+      2,
+      gl.FLOAT,
+      false,
+      0,
+      0,
+    );
+    gl.uniform1i(uniforms.u_texture, 0);
+    gl.uniform4f(uniforms.u_lens, fx, fy, cx, cy);
+    gl.uniform4f(uniforms.u_distortion, k1, k2, k3, k4);
+    gl.uniform2f(
+      uniforms.u_image_size,
+      rectify.image_size[0],
+      rectify.image_size[1],
+    );
+    gl.uniform1f(uniforms.u_max_theta, MAX_THETA);
+    gl.activeTexture(gl.TEXTURE0);
+
+    for (const view of pose.views) {
+      const eye = view.eye === "right" ? "right" : "left";
+      const viewport = layer.getViewport(view);
+      gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+      const p = view.projectionMatrix;
+      gl.uniform4f(uniforms.u_projection_terms, p[0], p[5], p[8], p[9]);
+      // Eye ray -> head (or room) -> level forward frame -> OpenCV axes ->
+      // this camera's own frame (the rectification turns the camera into
+      // the shared straight-ahead frame, so its transpose turns back).
+      let toCamera = fromQuaternion(view.transform.orientation);
+      if (lookAround) {
+        toCamera = multiply(this.#roomToForward, toCamera);
+      }
+      toCamera = multiply(XR_TO_OPENCV, toCamera);
+      toCamera = multiply(transpose(rectify[eye]), toCamera);
+      // Column-major for WebGL.
+      gl.uniformMatrix3fv(
+        uniforms.u_to_camera,
+        false,
+        transpose(toCamera).flat(),
+      );
       gl.bindTexture(gl.TEXTURE_2D, this.#textures[eye]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }

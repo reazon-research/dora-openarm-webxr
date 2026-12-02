@@ -113,6 +113,35 @@ def configure(args: argparse.Namespace) -> None:
     except (OSError, yaml.YAMLError) as error:
         # Keep the default so a broken file cannot stop the node.
         print(f"cannot read {path}: {error}", flush=True)
+        return
+    _load_rectification(pathlib.Path(path))
+
+
+def _load_rectification(view_path: pathlib.Path) -> None:
+    """Inline ``stereo.rectify_file`` as ``stereo.rectify`` for the page.
+
+    The file is the one the camera nodes rectify with (written by the bench's
+    stereo_calib.py): the lens model and each eye's rotation. With it the
+    page straightens the raw fisheye images itself. A relative path is taken
+    from the view configuration's directory. Left out, with a message, when
+    it can't be read; the page then has only the raw view.
+    """
+    stereo = _view_configuration.get("stereo")
+    if not isinstance(stereo, dict) or not stereo.get("rectify_file"):
+        return
+    path = view_path.parent / stereo["rectify_file"]
+    try:
+        with open(path, encoding="utf-8") as input:
+            data = yaml.safe_load(input)
+        stereo["rectify"] = {
+            "image_size": [float(v) for v in data["image_size"]],
+            "K": [[float(v) for v in row] for row in data["lens"]["K"]],
+            "D": [float(v) for v in data["lens"]["D"]],
+            "left": [[float(v) for v in row] for row in data["left"]["rotation"]],
+            "right": [[float(v) for v in row] for row in data["right"]["rotation"]],
+        }
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError) as error:
+        print(f"cannot read the rectification file {path}: {error}", flush=True)
 
 
 def view_configuration() -> dict:

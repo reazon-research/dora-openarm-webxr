@@ -654,6 +654,12 @@ class WebRTCServer:
                 "headset", stats=payload.get("streams"), rtt=payload.get("rtt")
             )
             _print_headset_stats(payload, self._headset_stats)
+        elif payload.get("type") == "view-mode":
+            # Sent when the operator switches the stereo view (Y button,
+            # "stereo: modes" in the view configuration).
+            mode = payload.get("mode")
+            if isinstance(mode, str):
+                print(f"Stereo view: {mode}", flush=True)
         elif payload.get("type") == "hud-distance":
             # Sent when the operator stops moving the HUD with the left
             # thumbstick ("hud: adjust_with_left_joystick"), so the value

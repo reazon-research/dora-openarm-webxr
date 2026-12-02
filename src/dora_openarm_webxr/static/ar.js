@@ -331,6 +331,17 @@ if (navigator.xr) {
           source.handedness,
           gamepad.buttons[3]?.pressed === true,
         );
+        // Y on the left controller cycles the stereo view's modes
+        // ("stereo: modes"); a view with one mode ignores it. Kept in the
+        // page like the wrist zoom: it changes only how the view draws.
+        if (source.handedness === "left" && cameraPanel?.setModeButton) {
+          const mode = cameraPanel.setModeButton(
+            gamepad.buttons[5]?.pressed === true,
+          );
+          if (mode !== null) {
+            sendControl({ type: "view-mode", mode });
+          }
+        }
         // Off unless the view configuration asks for it: on the robot the
         // left stick drives the base, and the stick still reaches the node
         // here as well. Its forward axis is the fourth under the xr-standard
@@ -407,7 +418,7 @@ if (navigator.xr) {
           log(`sources: ${session.inputSources.length}`);
           sendFrame(session, localSpace, time, frame);
           if (cameraPanel) {
-            cameraPanel.render(session, panelSpace, frame);
+            cameraPanel.render(session, panelSpace, frame, localSpace);
           }
           if (wristPanels) {
             wristPanels.render(session, viewerSpace, frame);

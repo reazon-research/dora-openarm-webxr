@@ -162,3 +162,33 @@ async def _run_wait_next_wrist_sides():
     payload, sequence = await asyncio.wait_for(waiter, 5.0)
     assert payload == b"right-wrist"
     assert sequence == 1
+
+
+def test_rectify_file_is_inlined_for_the_page(tmp_path):
+    (tmp_path / "rectify.yaml").write_text(
+        "image_size: [1920, 1536]\n"
+        "lens: {K: [[503.3, 0, 960], [0, 503.3, 768], [0, 0, 1]], D: [0.13, -0.03, 0, 0]}\n"
+        "left: {rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}\n"
+        "right: {rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}\n",
+        encoding="utf-8",
+    )
+    path = tmp_path / "view.yaml"
+    path.write_text(
+        "view: stereo\nstereo: {rectify_file: rectify.yaml}\n", encoding="utf-8"
+    )
+    video.configure(argparse.Namespace(view_configuration_file=path))
+    rectify = video.view_configuration()["stereo"]["rectify"]
+    assert rectify["image_size"] == [1920.0, 1536.0]
+    assert rectify["K"][0][0] == 503.3
+    assert rectify["D"] == [0.13, -0.03, 0.0, 0.0]
+    assert rectify["right"][2] == [0.0, 0.0, 1.0]
+
+
+def test_missing_rectify_file_leaves_the_raw_view(tmp_path, capsys):
+    path = tmp_path / "view.yaml"
+    path.write_text(
+        "view: stereo\nstereo: {rectify_file: missing.yaml}\n", encoding="utf-8"
+    )
+    video.configure(argparse.Namespace(view_configuration_file=path))
+    assert "rectify" not in video.view_configuration()["stereo"]
+    assert "cannot read the rectification file" in capsys.readouterr().out
