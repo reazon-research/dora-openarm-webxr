@@ -55,9 +55,15 @@ def start() -> asyncio.Task:
             if reported < len(REPORT_AFTER_S) and quiet > REPORT_AFTER_S[reported]:
                 stalled_since = last
                 reported += 1
-                print(_stacks(f"event loop stalled for {quiet:.1f} s", loop_thread), flush=True)
+                print(
+                    _stacks(f"event loop stalled for {quiet:.1f} s", loop_thread),
+                    flush=True,
+                )
             elif reported and quiet < _BEAT_S * 4:
-                print(f"event loop running again after {last - stalled_since:.1f} s", flush=True)
+                print(
+                    f"event loop running again after {last - stalled_since:.1f} s",
+                    flush=True,
+                )
                 reported = 0
 
     task = loop.create_task(heartbeat())

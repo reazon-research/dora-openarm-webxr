@@ -58,7 +58,7 @@ from aiortc import (
 from aiortc.codecs import vpx
 from aiortc.mediastreams import VideoStreamTrack
 
-from . import nvenc, theta, video
+from . import nvenc, theta, trace, video
 
 # RTP video clock; pts for outgoing frames are expressed in this rate.
 _CLOCK_RATE = 90_000
@@ -251,6 +251,13 @@ class _JpegVideoTrack(VideoStreamTrack):
             jpeg, self._seen_sequence = await _wait_next(
                 self._role, self._seen_sequence
             )
+            info, arrived = (
+                video.frame_info(self._role) if self._role != "theta" else ({}, 0)
+            )
+            started = time.time_ns()
+            if info.get("encoding") == "i420":
+                frames = [_i420_frame(jpeg, info["width"], info["height"])]
+                break
             try:
                 frames = await asyncio.to_thread(self._decoder.decode, av.Packet(jpeg))
             except av.error.FFmpegError:
@@ -268,7 +275,44 @@ class _JpegVideoTrack(VideoStreamTrack):
         # frames should leave when the camera produces them, at its rate.
         frame.pts = self._clock.timestamp()
         frame.time_base = fractions.Fraction(1, _CLOCK_RATE)
+        if trace.enabled():
+            trace.record(
+                "frame",
+                role=self._role,
+                seq=self._seen_sequence,
+                pts=frame.pts,
+                arrived=arrived,
+                started=started,
+                cam={k: v for k, v in info.items() if k.startswith("t_")},
+            )
         return frame
+
+
+def _i420_frame(data: bytes, width: int, height: int) -> av.VideoFrame:
+    """Wrap a raw I420 image from the camera node as a video frame.
+
+    The bytes also ride along as ``opaque`` so the NVENC encoder can use
+    them without copying them back out of the frame.
+    """
+    frame = av.VideoFrame(width, height, "yuv420p")
+    y, c = width * height, width * height // 4
+    offsets = (0, y, y + c, y + 2 * c)
+    view = memoryview(data)
+    for index, plane in enumerate(frame.planes):
+        part = view[offsets[index] : offsets[index + 1]]
+        if plane.line_size == plane.width:
+            plane.update(part)
+        else:
+            rows = len(part) // plane.width
+            padded = bytearray(plane.buffer_size)
+            for row in range(rows):
+                start = row * plane.line_size
+                padded[start : start + plane.width] = part[
+                    row * plane.width : (row + 1) * plane.width
+                ]
+            plane.update(bytes(padded))
+    frame.opaque = data
+    return frame
 
 
 class WebRTCServer:

@@ -719,3 +719,13 @@ def test_peer_built_with_default_ice_servers(monkeypatch):
     )
     asyncio.run(_create_and_close_peer(server))
     assert captured == [[]]
+
+
+def test_i420_frame_round_trip():
+    # Raw frames from the camera node: planes filled, bytes kept for NVENC.
+    width, height = 64, 48
+    data = bytes(range(256)) * (width * height * 3 // 2 // 256)
+    frame = webrtc._i420_frame(data, width, height)
+    assert (frame.width, frame.height, frame.format.name) == (width, height, "yuv420p")
+    assert frame.to_ndarray().tobytes() == data
+    assert frame.opaque is data

@@ -33,6 +33,8 @@ from aiortc.codecs.base import Encoder
 from aiortc.codecs.h264 import H264Encoder
 from aiortc.mediastreams import VIDEO_TIME_BASE, convert_timebase
 
+from . import trace
+
 # Set by webrtc.configure_video_bitrate before any encoder exists, like the
 # VP8 module's constants.
 DEFAULT_BITRATE = 4_000_000
@@ -175,9 +177,15 @@ class NvencH264Encoder(Encoder):
             self._enc.set_property("bitrate", kbps)
             self._kbps = kbps
 
-        if frame.format.name != "yuv420p":
-            frame = frame.reformat(format="yuv420p")
-        buffer = gst.Buffer.new_wrapped(frame.to_ndarray().tobytes())
+        raw = frame.opaque
+        if (
+            not isinstance(raw, bytes)
+            or len(raw) != frame.width * frame.height * 3 // 2
+        ):
+            if frame.format.name != "yuv420p":
+                frame = frame.reformat(format="yuv420p")
+            raw = frame.to_ndarray().tobytes()
+        buffer = gst.Buffer.new_wrapped(raw)
         buffer.pts = int(frame.pts * frame.time_base * gst.SECOND)
         if force_keyframe:
             self._src.send_event(
@@ -206,6 +214,13 @@ class NvencH264Encoder(Encoder):
         # A full frame is several times a normal one and goes out in one
         # burst; logged so a stall in the headset can be matched to one.
         elapsed_ms = (time.monotonic() - started) * 1000
+        trace.record(
+            "nvenc",
+            pts=frame.pts,
+            ms=round(elapsed_ms, 3),
+            size=len(data),
+            key=bool(force_keyframe),
+        )
         if force_keyframe or elapsed_ms > 100:
             print(
                 f"NVENC {frame.width}x{frame.height}: "

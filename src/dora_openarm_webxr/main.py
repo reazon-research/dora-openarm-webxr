@@ -63,7 +63,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from scipy.spatial.transform import Rotation
 
-from . import calibration, hud, stall, theta, video, webrtc
+from . import calibration, hud, stall, theta, trace, video, webrtc
 from .smoothing import OneEuroPoseSmoother
 
 args = None
@@ -1256,6 +1256,7 @@ def main():
         )
     except ValueError as error:
         parser.error(f"video bitrate configuration: {error}")
+    trace.configure(os.getenv("WEBRTC_TRACE_FILE"))
     try:
         webrtc.configure_video_encoder(args.video_encoder)
     except RuntimeError as error:

@@ -27,6 +27,7 @@ import argparse
 import asyncio
 import os
 import pathlib
+import time
 
 import yaml
 
@@ -64,6 +65,8 @@ _frames: dict = {"left": None, "right": None}
 # Incremented on every frame so that a track can tell a new frame from a
 # repeated one and always encode the most recent one.
 _sequences: dict = {"left": 0, "right": 0}
+# Per eye: (dora metadata, arrival time in ns) of the newest frame.
+_info: dict = {}
 # One event per eye, because each eye has its own track waiting on it.
 # A shared event would need every waiter to agree on when to clear it.
 _events: dict = {"left": asyncio.Event(), "right": asyncio.Event()}
@@ -149,8 +152,10 @@ def handle_event(event) -> bool:
     camera_id = event["id"]
     if camera_id in CAMERA_INPUTS:
         eye = CAMERA_INPUTS[camera_id]
-        # The camera node sends JPEG data as a uint8 array.
+        # The camera node sends JPEG data (or raw I420, see frame_info) as a
+        # uint8 array.
         _frames[eye] = event["value"].to_numpy(zero_copy_only=False).tobytes()
+        _info[eye] = (event.get("metadata") or {}, time.time_ns())
         _sequences[eye] += 1
         _events[eye].set()
         return True
@@ -161,6 +166,18 @@ def handle_event(event) -> bool:
         _wrist_events[side].set()
         return True
     return False
+
+
+def frame_info(role: str) -> tuple[dict, int]:
+    """Return the newest frame's dora metadata and arrival time (ns).
+
+    The camera node puts its timing stamps there, and for raw frames
+    ``encoding: i420`` with ``width`` and ``height``.
+    """
+    group, side = role.split("-", 1)
+    if group == "head":
+        return _info.get(side, ({}, 0))
+    return ({}, 0)
 
 
 async def wait_next(eye: str, seen_sequence: int) -> tuple:
@@ -196,6 +213,7 @@ async def wait_next_role(role: str, seen_sequence: int) -> tuple:
 
 def reset() -> None:
     """Forget every stored frame. For tests, which reuse the module."""
+    _info.clear()
     for eye in _frames:
         _frames[eye] = None
         _sequences[eye] = 0
