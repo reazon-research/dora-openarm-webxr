@@ -63,7 +63,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from scipy.spatial.transform import Rotation
 
-from . import calibration, hud, theta, video, webrtc
+from . import calibration, hud, stall, theta, video, webrtc
 from .smoothing import OneEuroPoseSmoother
 
 args = None
@@ -868,6 +868,7 @@ async def _main_hosted():
     server = uvicorn.Server(config)
 
     task_uvicorn = asyncio.create_task(_main_uvicorn())
+    _watchdog = stall.start()  # kept referenced so the heartbeat runs
     task_dora = asyncio.create_task(_main_dora())
     await task_dora
     # The peers are closed before uvicorn is waited on: its graceful
@@ -885,6 +886,7 @@ async def _main_webrtc_only():
     node runs that one peer for its whole life and reconnecting means
     restarting the node.
     """
+    _watchdog = stall.start()  # kept referenced so the heartbeat runs
     task_dora = asyncio.create_task(_main_dora())
     try:
         await webrtc_server.negotiate_oneshot(
