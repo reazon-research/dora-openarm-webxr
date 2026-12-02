@@ -192,3 +192,29 @@ def test_missing_rectify_file_leaves_the_raw_view(tmp_path, capsys):
     video.configure(argparse.Namespace(view_configuration_file=path))
     assert "rectify" not in video.view_configuration()["stereo"]
     assert "cannot read the rectification file" in capsys.readouterr().out
+
+
+def test_each_view_gets_its_own_rectify_file(tmp_path):
+    for name, f in (("h120.yaml", 1000.0), ("h190.yaml", 503.3)):
+        (tmp_path / name).write_text(
+            "image_size: [1920, 1536]\n"
+            f"lens: {{K: [[{f}, 0, 960], [0, {f}, 768], [0, 0, 1]], D: [0, 0, 0, 0]}}\n"
+            "left: {rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}\n"
+            "right: {rotation: [[1, 0, 0], [0, 1, 0], [0, 0, 1]]}\n",
+            encoding="utf-8",
+        )
+    path = tmp_path / "view.yaml"
+    path.write_text(
+        "view: stereo\n"
+        "stereo:\n"
+        "  views:\n"
+        "    - {pair: H120, mode: straight, rectify_file: h120.yaml}\n"
+        "    - {pair: H190, mode: raw}\n"
+        "    - {pair: H190, mode: straight, rectify_file: h190.yaml}\n",
+        encoding="utf-8",
+    )
+    video.configure(argparse.Namespace(view_configuration_file=path))
+    views = video.view_configuration()["stereo"]["views"]
+    assert views[0]["rectify"]["K"][0][0] == 1000.0
+    assert "rectify" not in views[1]
+    assert views[2]["rectify"]["K"][0][0] == 503.3

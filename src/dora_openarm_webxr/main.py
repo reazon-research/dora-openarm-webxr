@@ -635,6 +635,13 @@ def _process_frame(response, state):
             metadata,
         )
         state.pivot_calibration.add(reference)
+    # The camera pair the stereo view shows ("stereo: views: pair" in the
+    # view configuration), every frame, for a node that switches cameras.
+    # Only sent when the page names one, so dataflows without the output
+    # are unaffected.
+    pair = response.get("camera_pair")
+    if isinstance(pair, str) and pair:
+        node.send_output("camera_pair", pa.array([pair]), metadata)
     for button in _BUTTONS:
         name = f"button_{button}"
         if name in response:

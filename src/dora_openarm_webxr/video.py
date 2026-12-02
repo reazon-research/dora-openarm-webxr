@@ -118,22 +118,35 @@ def configure(args: argparse.Namespace) -> None:
 
 
 def _load_rectification(view_path: pathlib.Path) -> None:
-    """Inline ``stereo.rectify_file`` as ``stereo.rectify`` for the page.
+    """Inline every ``rectify_file`` of the stereo view as ``rectify``.
 
-    The file is the one the camera nodes rectify with (written by the bench's
+    ``stereo: rectify_file`` and each ``stereo: views`` entry's own. The file
+    is the one the camera nodes rectify with (written by the bench's
     stereo_calib.py): the lens model and each eye's rotation. With it the
     page straightens the raw fisheye images itself. A relative path is taken
     from the view configuration's directory. Left out, with a message, when
-    it can't be read; the page then has only the raw view.
+    it can't be read; the page then drops the straightened views that need
+    it.
     """
     stereo = _view_configuration.get("stereo")
-    if not isinstance(stereo, dict) or not stereo.get("rectify_file"):
+    if not isinstance(stereo, dict):
         return
-    path = view_path.parent / stereo["rectify_file"]
+    holders = [stereo]
+    views = stereo.get("views")
+    if isinstance(views, list):
+        holders += [view for view in views if isinstance(view, dict)]
+    for holder in holders:
+        if holder.get("rectify_file"):
+            rectify = _read_rectification(view_path.parent / holder["rectify_file"])
+            if rectify is not None:
+                holder["rectify"] = rectify
+
+
+def _read_rectification(path: pathlib.Path) -> dict | None:
     try:
         with open(path, encoding="utf-8") as input:
             data = yaml.safe_load(input)
-        stereo["rectify"] = {
+        return {
             "image_size": [float(v) for v in data["image_size"]],
             "K": [[float(v) for v in row] for row in data["lens"]["K"]],
             "D": [float(v) for v in data["lens"]["D"]],
@@ -142,6 +155,7 @@ def _load_rectification(view_path: pathlib.Path) -> None:
         }
     except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError) as error:
         print(f"cannot read the rectification file {path}: {error}", flush=True)
+        return None
 
 
 def view_configuration() -> dict:

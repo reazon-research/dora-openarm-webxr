@@ -152,6 +152,18 @@ def test_frame_without_sequence_processed(node):
     assert node.ids().count("button_a") == 2
 
 
+def test_camera_pair_published_when_the_page_names_one(node):
+    state = main._ConnectionState()
+    main._process_frame({"type": "frame", "camera_pair": "H190"}, state)
+    assert node.value("camera_pair").to_pylist() == ["H190"]
+
+
+def test_camera_pair_absent_without_one(node):
+    state = main._ConnectionState()
+    main._process_frame({"type": "frame", "button_a": True}, state)
+    assert "camera_pair" not in node.ids()
+
+
 def test_quit_button(node, monkeypatch):
     # A configured quit button shuts the node down straight from the
     # controller. The quit command is not sent here: it goes out when

@@ -40,6 +40,12 @@
 //   look_around  straightened and life-size, fixed in the room facing
 //                where the head faced when it was picked, so turning the
 //                head shows the rest of a wide lens's view
+//
+// "stereo: views" instead lists views that can each come from a different
+// camera pair: every entry has a mode, a name for the label, its own
+// rectify_file (and camera FOV for raw), and a "pair" the page reports to
+// the node every frame (the camera_pair output), so a switch node can send
+// that pair's images. A label names the view for a moment after a switch.
 
 import { createVideoSource } from "./video-source.js";
 
@@ -47,12 +53,14 @@ const VERTEX_SHADER = `
 attribute vec2 a_corner;
 uniform mat4 u_projection;
 uniform vec2 u_half_extent;
+uniform vec2 u_center;
 uniform float u_distance;
 uniform vec2 u_uv_offset;
 varying vec2 v_uv;
 void main() {
   gl_Position =
-    u_projection * vec4(a_corner * u_half_extent, -u_distance, 1.0);
+    u_projection *
+    vec4(a_corner * u_half_extent + u_center, -u_distance, 1.0);
   // Flipped because the image starts at its top row and texture
   // coordinates start at the bottom. Done here rather than with
   // UNPACK_FLIP_Y_WEBGL, which browsers honour inconsistently.
@@ -125,6 +133,18 @@ void main() {
 
 const EYES = ["left", "right"];
 const MODES = ["raw", "straight", "look_around"];
+const MODE_NAMES = {
+  raw: "Raw fisheye",
+  straight: "Straightened",
+  look_around: "Look around",
+};
+// The label naming the view, after a switch and at the start.
+const LABEL_MS = 2500;
+const LABEL_SIZE = { width: 1024, height: 128 };
+// Meters, head-locked: 1 m ahead, a little below the middle.
+const LABEL_DISTANCE = 1.0;
+const LABEL_HALF_EXTENT = [0.32, 0.04];
+const LABEL_CENTER = [0.0, -0.2];
 // Past this angle the lens model folds back on itself (and the image
 // circle ends); nothing is drawn there.
 const MAX_THETA = (105 * Math.PI) / 180;
@@ -191,6 +211,46 @@ const XR_TO_OPENCV = [
   [0, 0, -1],
 ];
 
+// The views Y cycles through, each with everything drawing it needs:
+// "stereo: views" as given, or one view per "stereo: modes" entry sharing
+// the top-level camera, rectification and offsets. A straightened view
+// without a rectification is left out; with nothing left, raw.
+function stereoViews(configuration) {
+  const stereo = configuration?.stereo || {};
+  const shared = {
+    name: stereo.name,
+    pair: null,
+    rectify: stereo.rectify,
+    camera: configuration?.camera || DEFAULT_CAMERA,
+    convergence: stereo.convergence || 0,
+    vertical_align: stereo.vertical_align || 0,
+  };
+  let entries;
+  if (Array.isArray(stereo.views)) {
+    entries = stereo.views;
+  } else if (Array.isArray(stereo.modes)) {
+    entries = stereo.modes.map((mode) => ({ mode }));
+  } else {
+    entries = [{ mode: "raw" }];
+  }
+  const views = entries
+    .filter((entry) => entry && typeof entry === "object")
+    .map((entry) => ({
+      ...shared,
+      ...entry,
+      camera: { ...shared.camera, ...(entry.camera || {}) },
+    }))
+    .filter(
+      (view) =>
+        MODES.includes(view.mode) && (view.mode === "raw" || view.rectify),
+    );
+  return views.length > 0 ? views : [{ ...shared, mode: "raw" }];
+}
+
+function describe(view) {
+  return (view.name ? `${view.name} \u00b7 ` : "") + MODE_NAMES[view.mode];
+}
+
 class StereoPanel {
   #gl = null;
   #program = null;
@@ -202,12 +262,13 @@ class StereoPanel {
   #size = { width: 0, height: 0 };
   #configuration = null;
   #lens = { program: null, attributes: {}, uniforms: {} };
-  #modes = ["raw"];
-  #mode = "raw";
+  #views = [];
+  #view = null;
   #modeButton = false;
   // Rotation from the room to the straightened cameras' frame in the
   // look-around view: the head's heading when that view was picked.
   #roomToForward = null;
+  #label = { texture: null, canvas: null, text: "", until: 0, dirty: false };
 
   constructor(configuration, tracks) {
     this.#configuration = configuration;
@@ -217,34 +278,43 @@ class StereoPanel {
       const track = tracks ? tracks[eye] : null;
       this.#sources[eye] = track ? createVideoSource(track) : null;
     }
-    const stereo = configuration?.stereo || {};
-    const wanted = Array.isArray(stereo.modes) ? stereo.modes : ["raw"];
-    // The straightened views need the rectification.
-    this.#modes = wanted.filter(
-      (mode) => MODES.includes(mode) && (mode === "raw" || stereo.rectify),
-    );
-    if (this.#modes.length === 0) {
-      this.#modes = ["raw"];
-    }
-    this.#mode = this.#modes[0];
+    this.#views = stereoViews(configuration);
+    this.#view = this.#views[0];
+    this.#showLabel();
+  }
+
+  #showLabel() {
+    const count = this.#views.length;
+    const index = this.#views.indexOf(this.#view) + 1;
+    this.#label.text =
+      describe(this.#view) +
+      (count > 1 ? `  (${index} of ${count}, Y: next)` : "");
+    this.#label.until = performance.now() + LABEL_MS;
+    this.#label.dirty = true;
   }
 
   get mode() {
-    return this.#mode;
+    return this.#view.mode;
+  }
+
+  // The camera pair the shown view wants ("stereo: views: pair"), or null.
+  get cameraPair() {
+    return this.#view.pair ?? null;
   }
 
   // Called every frame with whether the mode button (Y) is held. Returns
-  // the new mode on a press that changed it, otherwise null.
+  // the new view's description on a press that changed it, otherwise null.
   setModeButton(pressed) {
     const press = pressed && !this.#modeButton;
     this.#modeButton = pressed;
-    if (!press || this.#modes.length < 2) {
+    if (!press || this.#views.length < 2) {
       return null;
     }
-    const next = (this.#modes.indexOf(this.#mode) + 1) % this.#modes.length;
-    this.#mode = this.#modes[next];
+    const next = (this.#views.indexOf(this.#view) + 1) % this.#views.length;
+    this.#view = this.#views[next];
     this.#roomToForward = null;
-    return this.#mode;
+    this.#showLabel();
+    return describe(this.#view);
   }
 
   // Called once the WebXR session has created its WebGL context.
@@ -253,7 +323,7 @@ class StereoPanel {
     const program = link(gl, VERTEX_SHADER, FRAGMENT_SHADER);
     this.#program = program;
 
-    if (this.#modes.some((mode) => mode !== "raw")) {
+    if (this.#views.some((view) => view.mode !== "raw")) {
       const lens = link(gl, LENS_VERTEX_SHADER, LENS_FRAGMENT_SHADER);
       this.#lens.program = lens;
       this.#lens.attributes.corner = gl.getAttribLocation(lens, "a_corner");
@@ -274,6 +344,7 @@ class StereoPanel {
     for (const name of [
       "u_projection",
       "u_half_extent",
+      "u_center",
       "u_distance",
       "u_uv_offset",
       "u_texture",
@@ -301,6 +372,16 @@ class StereoPanel {
     }
     // The vertical flip is done in the vertex shader instead.
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+
+    this.#label.canvas = document.createElement("canvas");
+    this.#label.canvas.width = LABEL_SIZE.width;
+    this.#label.canvas.height = LABEL_SIZE.height;
+    this.#label.texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.#label.texture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
   #upload() {
@@ -324,10 +405,9 @@ class StereoPanel {
     if (eye !== "right" || this.#size.width === 0) {
       return [0, 0];
     }
-    const stereo = this.#configuration.stereo || {};
     return [
-      (stereo.convergence || 0) / this.#size.width,
-      (stereo.vertical_align || 0) / this.#size.height,
+      this.#view.convergence / this.#size.width,
+      this.#view.vertical_align / this.#size.height,
     ];
   }
 
@@ -337,7 +417,7 @@ class StereoPanel {
     if (!this.#gl || !this.#configuration) {
       return;
     }
-    const lookAround = this.#mode === "look_around" && roomSpace;
+    const lookAround = this.#view.mode === "look_around" && roomSpace;
     const pose = frame.getViewerPose(lookAround ? roomSpace : space);
     if (!pose) {
       return;
@@ -353,13 +433,14 @@ class StereoPanel {
 
     this.#upload();
 
-    if (this.#mode !== "raw" && this.#lens.program) {
+    if (this.#view.mode !== "raw" && this.#lens.program) {
       this.#renderStraightened(layer, pose, lookAround);
+      this.#renderLabel(layer, lookAround ? frame.getViewerPose(space) : pose);
       return;
     }
 
     const distance = this.#configuration.panel.distance;
-    const camera = this.#configuration.camera || DEFAULT_CAMERA;
+    const camera = this.#view.camera;
     const toRadians = Math.PI / 180.0;
     // The panel covers exactly the field of view it is given.
     const halfExtent = [
@@ -372,6 +453,7 @@ class StereoPanel {
     gl.enableVertexAttribArray(this.#attributes.corner);
     gl.vertexAttribPointer(this.#attributes.corner, 2, gl.FLOAT, false, 0, 0);
     gl.uniform2f(this.#uniforms.u_half_extent, halfExtent[0], halfExtent[1]);
+    gl.uniform2f(this.#uniforms.u_center, 0.0, 0.0);
     gl.uniform1f(this.#uniforms.u_distance, distance);
     gl.uniform1i(this.#uniforms.u_texture, 0);
     gl.activeTexture(gl.TEXTURE0);
@@ -391,11 +473,74 @@ class StereoPanel {
       gl.bindTexture(gl.TEXTURE_2D, this.#textures[eye]);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
+    this.#renderLabel(layer, pose);
+  }
+
+  // The view's name, head-locked, for a moment after it changes. Drawn
+  // with the flat panel's program: a small quad with a canvas texture.
+  #renderLabel(layer, pose) {
+    const label = this.#label;
+    if (!pose || !label.texture || performance.now() > label.until) {
+      return;
+    }
+    const gl = this.#gl;
+    if (label.dirty) {
+      const context = label.canvas.getContext("2d");
+      const { width, height } = LABEL_SIZE;
+      context.clearRect(0, 0, width, height);
+      context.fillStyle = "rgba(0, 0, 0, 0.7)";
+      context.beginPath();
+      context.roundRect(0, 0, width, height, height / 2);
+      context.fill();
+      context.fillStyle = "#ffffff";
+      context.font = "bold 56px sans-serif";
+      context.textAlign = "center";
+      context.textBaseline = "middle";
+      context.fillText(label.text, width / 2, height / 2, width - 64);
+      gl.bindTexture(gl.TEXTURE_2D, label.texture);
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        label.canvas,
+      );
+      label.dirty = false;
+    }
+    gl.useProgram(this.#program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.#buffer);
+    gl.enableVertexAttribArray(this.#attributes.corner);
+    gl.vertexAttribPointer(this.#attributes.corner, 2, gl.FLOAT, false, 0, 0);
+    gl.uniform2f(
+      this.#uniforms.u_half_extent,
+      LABEL_HALF_EXTENT[0],
+      LABEL_HALF_EXTENT[1],
+    );
+    gl.uniform2f(this.#uniforms.u_center, LABEL_CENTER[0], LABEL_CENTER[1]);
+    gl.uniform1f(this.#uniforms.u_distance, LABEL_DISTANCE);
+    gl.uniform2f(this.#uniforms.u_uv_offset, 0.0, 0.0);
+    gl.uniform1i(this.#uniforms.u_texture, 0);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, label.texture);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    for (const view of pose.views) {
+      const viewport = layer.getViewport(view);
+      gl.viewport(viewport.x, viewport.y, viewport.width, viewport.height);
+      gl.uniformMatrix4fv(
+        this.#uniforms.u_projection,
+        false,
+        view.projectionMatrix,
+      );
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.disable(gl.BLEND);
   }
 
   #renderStraightened(layer, pose, lookAround) {
     const gl = this.#gl;
-    const rectify = this.#configuration.stereo.rectify;
+    const rectify = this.#view.rectify;
     const [[fx, , cx], [, fy, cy]] = rectify.K;
     const [k1 = 0, k2 = 0, k3 = 0, k4 = 0] = rectify.D;
     const uniforms = this.#lens.uniforms;

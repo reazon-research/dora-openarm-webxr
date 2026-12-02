@@ -341,6 +341,12 @@ if (navigator.xr) {
           if (mode !== null) {
             sendControl({ type: "view-mode", mode });
           }
+          // Every frame, not only on a change, so a switch node that starts
+          // late or a page that reloads still agrees on the pair.
+          const pair = cameraPanel.cameraPair;
+          if (pair) {
+            response.camera_pair = pair;
+          }
         }
         // Off unless the view configuration asks for it: on the robot the
         // left stick drives the base, and the stick still reaches the node
