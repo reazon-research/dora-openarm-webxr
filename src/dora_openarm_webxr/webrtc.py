@@ -582,7 +582,7 @@ class WebRTCServer:
 
         @control.on("message")
         def on_control_message(message: object) -> None:
-            self._handle_control_message(message, pc)
+            self._handle_control_message(message, pc, control)
 
         @pc.on("datachannel")
         def on_datachannel(channel) -> None:
@@ -622,11 +622,31 @@ class WebRTCServer:
             if self._on_session_end is not None:
                 self._on_session_end()
 
-    def _handle_control_message(self, message: object, pc) -> None:
+    def _handle_control_message(self, message: object, pc, control=None) -> None:
         payload = _decode(message)
         if payload is None:
             return
-        if payload.get("type") == "session-start":
+        if payload.get("type") == "clock-ping":
+            # While tracing, the page times its round trips to this node to
+            # put its own frame times on this node's clock.
+            if control is not None and control.readyState == "open":
+                control.send(
+                    json.dumps(
+                        {
+                            "type": "clock-pong",
+                            "t0": payload.get("t0"),
+                            "t1": time.time_ns() / 1e6,
+                        }
+                    )
+                )
+        elif payload.get("type") == "video-frames":
+            trace.record(
+                "headset_frames",
+                frames=payload.get("frames"),
+                clock=payload.get("clock"),
+                mids=payload.get("mids"),
+            )
+        elif payload.get("type") == "session-start":
             self._active_peer = pc
             self._on_session_start()
         elif payload.get("type") == "video-stats":

@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+import { setFrameObserver } from "./video-source.js";
+
 // The browser half of the WebRTC connection to the node.
 //
 // Pose, session control and camera media ride one peer connection, so the
@@ -183,6 +185,83 @@ function reportVideoStats(pc, getControl, isClosed) {
   }, 1000);
 }
 
+// While the node traces latency, send it the time of every frame: when
+// its last packet arrived, when it was decoded and when it went into the
+// WebGL texture, on the page's clock (performance.now()), with round trips
+// to the node so it can put them on its own clock. Frames are matched to
+// the node's by their RTP timestamp.
+function reportVideoFrames(pc, getControl, isClosed) {
+  const midOf = new Map();
+  for (const transceiver of pc.getTransceivers()) {
+    if (transceiver.receiver.track) {
+      midOf.set(transceiver.receiver.track, transceiver.mid);
+    }
+  }
+  let frames = [];
+  let clock = [];
+  setFrameObserver((kind, track, info) => {
+    const mid = midOf.get(track);
+    if (kind === "decoded") {
+      frames.push([
+        "d",
+        mid,
+        info.rtpTimestamp,
+        info.receiveTime,
+        info.presentationTime,
+        info.expectedDisplayTime,
+        info.processingDuration,
+        info.mediaTime,
+      ]);
+    } else {
+      const rtp = info.rtpTimestamp;
+      let source;
+      if (rtp === undefined) {
+        // No video frame callbacks (some browsers pause them in an
+        // immersive session): the newest RTP timestamp the receiver has.
+        const receiver = pc.getReceivers().find((r) => r.track === track);
+        source = receiver?.getSynchronizationSources?.()[0];
+      }
+      frames.push([
+        "u",
+        mid,
+        rtp,
+        info.time,
+        info.mediaTime,
+        source?.rtpTimestamp,
+        source?.timestamp,
+      ]);
+    }
+  });
+  const timer = setInterval(() => {
+    const control = getControl();
+    if (isClosed()) {
+      clearInterval(timer);
+      setFrameObserver(null);
+      return;
+    }
+    if (control?.readyState !== "open") {
+      return;
+    }
+    control.send(JSON.stringify({ type: "clock-ping", t0: performance.now() }));
+    if (frames.length > 0 || clock.length > 0) {
+      control.send(
+        JSON.stringify({
+          type: "video-frames",
+          frames,
+          clock,
+          now: performance.now(),
+          origin: performance.timeOrigin,
+        }),
+      );
+      frames = [];
+      clock = [];
+    }
+  }, 250);
+  return (payload) => {
+    clock.push([payload.t0, payload.t1, performance.now()]);
+  };
+}
+
 // Connect to the node and resolve once it has said how to draw itself.
 //
 // `signal` takes the offer SDP and resolves with the answer SDP, so a
@@ -192,7 +271,7 @@ export async function connect({ signal = postOffer, onState = () => {} } = {}) {
   const pc = new RTCPeerConnection(CONFIGURATION);
   const received = [];
   const trackWaiters = [];
-  const handlers = { calibrationResult: null, close: null };
+  const handlers = { calibrationResult: null, close: null, clockPong: null };
   let control = null;
   let sequence = 0;
   let closed = false;
@@ -269,6 +348,8 @@ export async function connect({ signal = postOffer, onState = () => {} } = {}) {
         }
         if (payload.type === "configuration") {
           resolve(payload);
+        } else if (payload.type === "clock-pong") {
+          handlers.clockPong?.(payload);
         } else if (payload.type === "calibration-result") {
           if (handlers.calibrationResult) {
             handlers.calibrationResult(payload);
@@ -313,6 +394,11 @@ export async function connect({ signal = postOffer, onState = () => {} } = {}) {
     applyJitterBufferTarget(pc, payload.jitter_buffer_target_ms);
     if (payload.video_stats === true) {
       reportVideoStats(
+        pc,
+        () => control,
+        () => closed,
+      );
+      handlers.clockPong = reportVideoFrames(
         pc,
         () => control,
         () => closed,

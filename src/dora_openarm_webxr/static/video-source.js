@@ -19,6 +19,14 @@
 // muted and plays inline because a headset browser will not start a video
 // that could make noise without a gesture it never gets here.
 
+// Told about every decoded and every uploaded frame while the node traces
+// latency (connection.js); null otherwise, which costs nothing.
+let frameObserver = null;
+
+export function setFrameObserver(observer) {
+  frameObserver = observer;
+}
+
 export function createVideoSource(track) {
   const video = document.createElement("video");
   video.autoplay = true;
@@ -30,6 +38,21 @@ export function createVideoSource(track) {
   video.play().catch(() => {});
 
   let uploaded = -1;
+  // The newest frame's requestVideoFrameCallback metadata: its RTP
+  // timestamp, when its last packet arrived and when it was decoded.
+  let latest = null;
+  let stopped = false;
+  if ("requestVideoFrameCallback" in video) {
+    const onVideoFrame = (_now, metadata) => {
+      if (stopped) {
+        return;
+      }
+      latest = metadata;
+      frameObserver?.("decoded", track, metadata);
+      video.requestVideoFrameCallback(onVideoFrame);
+    };
+    video.requestVideoFrameCallback(onVideoFrame);
+  }
 
   return {
     // Upload the newest decoded frame, if there is one that has not been
@@ -53,9 +76,20 @@ export function createVideoSource(track) {
         gl.UNSIGNED_BYTE,
         video,
       );
+      if (frameObserver) {
+        frameObserver("uploaded", track, {
+          time: performance.now(),
+          mediaTime: uploaded,
+          rtpTimestamp:
+            latest && latest.mediaTime === uploaded
+              ? latest.rtpTimestamp
+              : undefined,
+        });
+      }
       return { width: video.videoWidth, height: video.videoHeight };
     },
     close() {
+      stopped = true;
       video.pause();
       video.srcObject = null;
     },

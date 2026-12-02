@@ -436,6 +436,33 @@ def test_hud_distance_is_printed(capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_clock_ping_is_answered_with_the_node_time():
+    server = webrtc.WebRTCServer(
+        on_frame=lambda _: None,
+        on_session_start=lambda: None,
+        on_session_end=lambda: None,
+    )
+
+    class Channel:
+        readyState = "open"
+
+        def __init__(self):
+            self.sent = []
+
+        def send(self, data):
+            self.sent.append(json.loads(data))
+
+    channel = Channel()
+    before = time.time_ns() / 1e6
+    server._handle_control_message(
+        json.dumps({"type": "clock-ping", "t0": 12.5}), object(), channel
+    )
+    (pong,) = channel.sent
+    assert pong["type"] == "clock-pong"
+    assert pong["t0"] == 12.5
+    assert before <= pong["t1"] <= time.time_ns() / 1e6
+
+
 async def _run_oneshot_disconnect(server):
     received: dict = {}
     pc, _xr = _browser_peer(received)
