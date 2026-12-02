@@ -283,8 +283,14 @@ class StereoPanel {
     this.#showLabel();
   }
 
+  // Only with something to switch between: a single view's mode is not
+  // worth naming (and "raw" would misname images a camera node already
+  // straightened).
   #showLabel() {
     const count = this.#views.length;
+    if (count < 2) {
+      return;
+    }
     const index = this.#views.indexOf(this.#view) + 1;
     this.#label.text =
       describe(this.#view) +
