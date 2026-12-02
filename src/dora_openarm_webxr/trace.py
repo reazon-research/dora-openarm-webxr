@@ -66,11 +66,17 @@ def _patch_aiortc() -> None:
 
     next_encoded_frame = rtcrtpsender.RTCRtpSender._next_encoded_frame
 
-    async def traced_next_encoded_frame(self, codec, track):
-        frame = await next_encoded_frame(self, codec, track)
+    # Its arguments differ between aiortc versions.
+    async def traced_next_encoded_frame(self, *args, **kwargs):
+        frame = await next_encoded_frame(self, *args, **kwargs)
         if frame is not None:
-            record("encoded", ssrc=self._ssrc, pts=frame.timestamp,
-                   n=len(frame.payloads), size=sum(map(len, frame.payloads)))
+            record(
+                "encoded",
+                ssrc=self._ssrc,
+                pts=frame.timestamp,
+                n=len(frame.payloads),
+                size=sum(map(len, frame.payloads)),
+            )
         return frame
 
     rtcrtpsender.RTCRtpSender._next_encoded_frame = traced_next_encoded_frame
@@ -80,7 +86,8 @@ def _patch_aiortc() -> None:
 
     async def traced_send_rtp(self, data: bytes) -> None:
         await send_rtp(self, data)
-        if len(data) < 12 or data[0] >> 6 != 2:
+        # RTP only: RTCP (packet types 192-223) shares the transport.
+        if len(data) < 12 or data[0] >> 6 != 2 or 192 <= data[1] <= 223:
             return
         ssrc = int.from_bytes(data[8:12], "big")
         timestamp = int.from_bytes(data[4:8], "big")

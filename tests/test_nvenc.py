@@ -57,3 +57,17 @@ def test_target_bitrate_is_clamped(monkeypatch):
     assert encoder.target_bitrate == 6_000_000
     encoder.target_bitrate = 1
     assert encoder.target_bitrate == 2_000_000
+
+
+def test_gstreamer_import_leaves_sys_path_alone(monkeypatch):
+    # The system's packages must not stay on the path: they would shadow
+    # modules the environment lacks (pandas, found by pyarrow).
+    import sys
+
+    monkeypatch.setattr(nvenc, "_gst", None)
+    before = list(sys.path)
+    try:
+        nvenc._gstreamer()
+    except (ImportError, ValueError):
+        pass  # no GStreamer here; the path must still be restored
+    assert sys.path == before

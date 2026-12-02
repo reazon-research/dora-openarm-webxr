@@ -60,17 +60,27 @@ def _gstreamer():
     """Import and initialise GStreamer once, returning ``(Gst, GstVideo)``."""
     global _gst
     if _gst is None:
+        # The system's packages are on the path only while gi loads. Left
+        # there, they shadow what the environment lacks: pyarrow's first
+        # pa.array() then tries the system's pandas, built for another
+        # numpy, which takes seconds and fails ("numpy.dtype size
+        # changed") on the event loop. gi keeps working afterwards; its own
+        # modules resolve through the package's absolute path.
+        added = False
         try:
-            import gi
-        except ImportError:
-            # Appended, not prepended: everything else keeps resolving from
-            # the environment, only the missing gi comes from the system.
-            if _SYSTEM_DIST_PACKAGES not in sys.path:
-                sys.path.append(_SYSTEM_DIST_PACKAGES)
-            import gi
-        gi.require_version("Gst", "1.0")
-        gi.require_version("GstVideo", "1.0")
-        from gi.repository import Gst, GstVideo
+            try:
+                import gi
+            except ImportError:
+                if _SYSTEM_DIST_PACKAGES not in sys.path:
+                    sys.path.append(_SYSTEM_DIST_PACKAGES)
+                    added = True
+                import gi
+            gi.require_version("Gst", "1.0")
+            gi.require_version("GstVideo", "1.0")
+            from gi.repository import Gst, GstVideo
+        finally:
+            if added:
+                sys.path.remove(_SYSTEM_DIST_PACKAGES)
 
         Gst.init(None)
         _gst = (Gst, GstVideo)
